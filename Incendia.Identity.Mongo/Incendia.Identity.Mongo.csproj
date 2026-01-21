@@ -1,0 +1,40 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>14</LangVersion>
+    <PackageId>Incendia.Identity.Mongo</PackageId>
+    <Version>10.0.0</Version>
+    <Authors>Incendia</Authors>
+    <Description>
+      An ASP.NET Core Identity MongoDB store powered by Incendia.MongoTracker.
+      Uses atomic, partial updates instead of overwriting documents.
+      Works with standard IdentityUser and IdentityRole without requiring model changes.
+    </Description>
+    <PackageTags>
+      mongodb mongo nosql aspnet identity aspnetcore identity-store userstore rolestore csharp
+    </PackageTags>
+    <RepositoryUrl>https://github.com/lncendia/Identity.Mongo</RepositoryUrl>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/lncendia/Identity.Mongo</PackageProjectUrl>
+    <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
+    <OutputType>Library</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" Visible="false" PackagePath=""/>
+    <None Include="icon.png" Pack="true" Visible="false" PackagePath=""/>
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Incendia.MongoTracker" Version="2.0.3"/>
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.2"/>
+    <PackageReference Include="Microsoft.Extensions.Identity.Core" Version="10.0.2"/>
+    <PackageReference Include="Microsoft.Extensions.Identity.Stores" Version="10.0.2"/>
+  </ItemGroup>
+
+</Project>
