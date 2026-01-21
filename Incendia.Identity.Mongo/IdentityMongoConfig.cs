@@ -32,6 +32,7 @@ public static class IdentityMongoConfig
       });
     }
 
+#if NET10_0
     if (!BsonClassMap.IsClassMapRegistered(typeof(IdentityUserPasskey<string>)))
     {
       BsonClassMap.RegisterClassMap<IdentityUserPasskey<string>>(cm =>
@@ -40,6 +41,7 @@ public static class IdentityMongoConfig
         cm.UnmapMember(c => c.UserId);
       });
     }
+#endif
 
     if (!BsonClassMap.IsClassMapRegistered(typeof(IdentityUserClaim<string>)))
     {

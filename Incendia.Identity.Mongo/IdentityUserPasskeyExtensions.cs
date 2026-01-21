@@ -1,3 +1,4 @@
+#if NET10_0
 using Microsoft.AspNetCore.Identity;
 
 namespace Incendia.Identity.Mongo;
@@ -44,3 +45,4 @@ internal static class IdentityUserPasskeyExtensions
     }
   }
 }
+#endif

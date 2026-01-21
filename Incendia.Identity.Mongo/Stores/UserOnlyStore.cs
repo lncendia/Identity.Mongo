@@ -30,8 +30,10 @@ public class UserOnlyStore<TUser, TKey> :
   IUserAuthenticatorKeyStore<TUser>,
   IUserAuthenticationTokenStore<TUser>,
   IUserTwoFactorRecoveryCodeStore<TUser>,
-  IProtectedUserStore<TUser>,
-  IUserPasskeyStore<TUser>
+  IProtectedUserStore<TUser>
+#if NET10_0
+  , IUserPasskeyStore<TUser>
+#endif
   where TKey : IEquatable<TKey>
   where TUser : IdentityUser<TKey>
 {
@@ -1142,6 +1144,8 @@ public class UserOnlyStore<TUser, TKey> :
 
   #endregion
 
+#if NET10_0
+
   #region IUserPasskeyStore
 
   /// <summary>
@@ -1268,6 +1272,8 @@ public class UserOnlyStore<TUser, TKey> :
 
   #endregion
 
+#endif
+
   #region Methods
 
   /// <summary>
@@ -1352,6 +1358,7 @@ public class UserOnlyStore<TUser, TKey> :
     return mongoUser.Tokens.FirstOrDefault(x => x.LoginProvider == loginProvider && x.Name == name);
   }
 
+#if NET10_0
   /// <summary>
   /// Called to create a new instance of a <see cref="IdentityUserPasskey{TKey}"/>.
   /// </summary>
@@ -1379,6 +1386,7 @@ public class UserOnlyStore<TUser, TKey> :
       }
     };
   }
+#endif
 
   /// <summary>
   /// Throws if this class has been disposed.

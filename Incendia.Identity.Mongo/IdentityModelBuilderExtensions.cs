@@ -33,14 +33,18 @@ internal static class IdentityModelBuilderExtensions
         e.Property(u => u.Claims).IsCollection();
         e.Property(u => u.Logins).IsCollection();
         e.Property(u => u.Tokens).IsCollection();
+#if NET10_0
         e.Property(u => u.Passkeys).IsTrackedObjectCollection();
+#endif
       });
 
       // Actual user entity
       builder.Entity<TUser>(e => { e.Property(u => u.ConcurrencyStamp).IsConcurrencyToken(); });
 
+#if NET10_0
       // Passkey support (if used)
       builder.Entity<IdentityUserPasskey<string>>(e => { e.Property(k => k.Data).IsTrackedObject(); });
+#endif
 
       return builder;
     }

@@ -44,8 +44,10 @@ public class MongoUser<TKey, TUser>
   /// </summary>
   public List<IdentityUserToken<string>> Tokens { get; init; } = [];
 
+#if NET10_0
   /// <summary>
   /// Passkey information for the user, e.g., FIDO2/WebAuthn credentials used for passwordless authentication.
   /// </summary>
   public List<IdentityUserPasskey<string>> Passkeys { get; init; } = [];
+#endif
 }
