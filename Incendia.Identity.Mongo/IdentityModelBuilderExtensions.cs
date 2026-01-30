@@ -28,13 +28,13 @@ internal static class IdentityModelBuilderExtensions
       builder.Entity<MongoUser<TKey, TUser>>(e =>
       {
         e.Property(u => u.Id).IsIdentifier();
-        e.Property(u => u.User).IsTrackedObject();
-        e.Property(u => u.Roles).IsCollection();
-        e.Property(u => u.Claims).IsCollection();
-        e.Property(u => u.Logins).IsCollection();
-        e.Property(u => u.Tokens).IsCollection();
+        e.Property(u => u.User).IsChild();
+        e.Property(u => u.Roles).IsSet();
+        e.Property(u => u.Claims).IsSet();
+        e.Property(u => u.Logins).IsSet();
+        e.Property(u => u.Tokens).IsSet();
 #if NET10_0
-        e.Property(u => u.Passkeys).IsTrackedObjectCollection();
+        e.Property(u => u.Passkeys).IsTrackedSet();
 #endif
       });
 
@@ -43,7 +43,7 @@ internal static class IdentityModelBuilderExtensions
 
 #if NET10_0
       // Passkey support (if used)
-      builder.Entity<IdentityUserPasskey<string>>(e => { e.Property(k => k.Data).IsTrackedObject(); });
+      builder.Entity<IdentityUserPasskey<string>>(e => { e.Property(k => k.Data).IsChild(); });
 #endif
 
       return builder;
@@ -63,7 +63,8 @@ internal static class IdentityModelBuilderExtensions
       builder.Entity<MongoRole<TKey, TRole>>(e =>
       {
         e.Property(r => r.Id).IsIdentifier();
-        e.Property(r => r.Role).IsTrackedObject();
+        e.Property(r => r.Role).IsChild();
+        e.Property(u => u.Claims).IsSet();
       });
 
       // Actual role entity
