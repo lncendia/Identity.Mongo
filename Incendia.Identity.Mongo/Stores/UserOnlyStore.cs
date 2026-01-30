@@ -97,8 +97,8 @@ public class UserOnlyStore<TUser, TKey> :
     MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken);
     Delete(mongoUser);
 
-    BulkWriteResult<MongoUser<TKey, TUser>> result = await SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-    if (!result.IsAcknowledged || result.DeletedCount == 0)
+    BulkWriteResult<MongoUser<TKey, TUser>>? result = await SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    if (result != null && (!result.IsAcknowledged || result.DeletedCount == 0))
     {
       return IdentityResult.Failed(_errorDescriber.ConcurrencyFailure());
     }
@@ -160,9 +160,9 @@ public class UserOnlyStore<TUser, TKey> :
     ArgumentNullException.ThrowIfNull(user);
 
     user.ConcurrencyStamp = Guid.NewGuid().ToString();
-    BulkWriteResult<MongoUser<TKey, TUser>> result = await SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    BulkWriteResult<MongoUser<TKey, TUser>>? result = await SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
-    if (!result.IsAcknowledged || result.ModifiedCount == 0)
+    if (result != null && (!result.IsAcknowledged || result.ModifiedCount == 0))
     {
       return IdentityResult.Failed(_errorDescriber.ConcurrencyFailure());
     }
@@ -1337,7 +1337,7 @@ public class UserOnlyStore<TUser, TKey> :
   /// </summary>
   /// <param name="cancellationToken">The <see cref="CancellationToken"/> used to propagate notifications that the operation should be canceled.</param>
   /// <returns>The <see cref="Task"/> that represents the asynchronous operation.</returns>
-  protected virtual Task<BulkWriteResult<MongoUser<TKey, TUser>>> SaveChangesAsync(
+  protected virtual Task<BulkWriteResult<MongoUser<TKey, TUser>>?> SaveChangesAsync(
     CancellationToken cancellationToken)
   {
     return SaveChangesAsync(UserCollection, cancellationToken: cancellationToken);

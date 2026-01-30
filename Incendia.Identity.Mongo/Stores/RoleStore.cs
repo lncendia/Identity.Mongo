@@ -80,9 +80,9 @@ public class RoleStore<TRole, TKey> :
     ArgumentNullException.ThrowIfNull(role);
 
     role.ConcurrencyStamp = Guid.NewGuid().ToString();
-    BulkWriteResult<MongoRole<TKey, TRole>> result = await SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    BulkWriteResult<MongoRole<TKey, TRole>>? result = await SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
-    if (!result.IsAcknowledged || result.ModifiedCount == 0)
+    if (result != null && (!result.IsAcknowledged || result.ModifiedCount == 0))
     {
       return IdentityResult.Failed(_errorDescriber.ConcurrencyFailure());
     }
@@ -106,8 +106,8 @@ public class RoleStore<TRole, TKey> :
     MongoRole<TKey, TRole> mongoRole = await GetOrLoadAsync(role, cancellationToken);
     Delete(mongoRole);
 
-    BulkWriteResult<MongoRole<TKey, TRole>> result = await SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-    if (!result.IsAcknowledged || result.DeletedCount == 0)
+    BulkWriteResult<MongoRole<TKey, TRole>>? result = await SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    if (result != null && (!result.IsAcknowledged || result.DeletedCount == 0))
     {
       return IdentityResult.Failed(_errorDescriber.ConcurrencyFailure());
     }
@@ -363,7 +363,7 @@ public class RoleStore<TRole, TKey> :
   /// </summary>
   /// <param name="cancellationToken">The <see cref="CancellationToken"/> used to propagate notifications that the operation should be canceled.</param>
   /// <returns>The <see cref="Task"/> that represents the asynchronous operation.</returns>
-  protected virtual Task<BulkWriteResult<MongoRole<TKey, TRole>>> SaveChangesAsync(CancellationToken cancellationToken)
+  protected virtual Task<BulkWriteResult<MongoRole<TKey, TRole>>?> SaveChangesAsync(CancellationToken cancellationToken)
   {
     return SaveChangesAsync(Collection, cancellationToken: cancellationToken);
   }
