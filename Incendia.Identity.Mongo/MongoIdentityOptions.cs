@@ -21,4 +21,11 @@ public class MongoIdentityOptions
   /// The name of the roles collection. Defaults to "Roles".
   /// </summary>
   public string RolesCollection { get; set; } = "Roles";
+
+  /// <summary>
+  /// Creates the indexes used by the stores when the application starts (requires a generic host): unique indexes on
+  /// normalized user names, role names and passkey credential ids, and lookup indexes for emails, logins, roles and
+  /// claims. Disabled by default: creating a unique index fails if the collection already contains duplicates.
+  /// </summary>
+  public bool CreateIndexes { get; set; }
 }

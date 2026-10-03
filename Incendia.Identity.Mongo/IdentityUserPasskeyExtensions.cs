@@ -1,4 +1,4 @@
-#if NET10_0
+#if NET10_0_OR_GREATER
 using Microsoft.AspNetCore.Identity;
 
 namespace Incendia.Identity.Mongo;

@@ -1,7 +1,7 @@
-﻿using System.ComponentModel;
-using System.Security.Claims;
+﻿using System.Security.Claims;
 
 using Incendia.Identity.Mongo.Model;
+using Incendia.MongoTracker.Exceptions;
 using Incendia.MongoTracker.Tracker;
 
 using Microsoft.AspNetCore.Identity;
@@ -55,6 +55,9 @@ public class RoleStore<TRole, TKey> :
 
     ArgumentNullException.ThrowIfNull(role);
 
+    // Guid, ObjectId and string identifiers are generated like the database would; other types must be set
+    if (IdentityKeys.IsDefault(role.Id)) role.Id = IdentityKeys.Generate<TKey>();
+
     var mongoRole = new MongoRole<TKey, TRole>
     {
       Id = role.Id,
@@ -79,15 +82,17 @@ public class RoleStore<TRole, TKey> :
 
     ArgumentNullException.ThrowIfNull(role);
 
-    role.ConcurrencyStamp = Guid.NewGuid().ToString();
-    BulkWriteResult<MongoRole<TKey, TRole>>? result = await SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    // The role may come from elsewhere (e.g. the Roles query) and not be tracked by this store yet
+    MongoRole<TKey, TRole>? mongoRole = await FindOrLoadAsync(role, cancellationToken).ConfigureAwait(false);
 
-    if (result != null && (!result.IsAcknowledged || result.ModifiedCount == 0))
+    // A role that no longer exists, or a stale copy of it, cannot be updated
+    if (mongoRole == null || !ReferenceEquals(mongoRole.Role, role))
     {
       return IdentityResult.Failed(_errorDescriber.ConcurrencyFailure());
     }
 
-    return IdentityResult.Success;
+    role.ConcurrencyStamp = Guid.NewGuid().ToString();
+    return await SaveWithConcurrencyCheckAsync(cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -103,16 +108,16 @@ public class RoleStore<TRole, TKey> :
 
     ArgumentNullException.ThrowIfNull(role);
 
-    MongoRole<TKey, TRole> mongoRole = await GetOrLoadAsync(role, cancellationToken);
-    Delete(mongoRole);
+    MongoRole<TKey, TRole>? mongoRole = await FindOrLoadAsync(role, cancellationToken).ConfigureAwait(false);
 
-    BulkWriteResult<MongoRole<TKey, TRole>>? result = await SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-    if (result != null && (!result.IsAcknowledged || result.DeletedCount == 0))
+    // A role that no longer exists, or a stale copy of it, cannot be deleted
+    if (mongoRole == null || !ReferenceEquals(mongoRole.Role, role))
     {
       return IdentityResult.Failed(_errorDescriber.ConcurrencyFailure());
     }
 
-    return IdentityResult.Success;
+    Delete(mongoRole);
+    return await SaveWithConcurrencyCheckAsync(cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -232,7 +237,8 @@ public class RoleStore<TRole, TKey> :
     ThrowIfDisposed();
 
     MongoRole<TKey, TRole>? mongoRole = await Collection.AsQueryable()
-      .FirstOrDefaultAsync(x => x.Role.NormalizedName == normalizedName, cancellationToken);
+      .FirstOrDefaultAsync(x => x.Role.NormalizedName == normalizedName, cancellationToken)
+      .ConfigureAwait(false);
 
     return mongoRole == null ? null : Track(mongoRole).Role;
   }
@@ -253,7 +259,7 @@ public class RoleStore<TRole, TKey> :
 
     ArgumentNullException.ThrowIfNull(role);
 
-    MongoRole<TKey, TRole> mongoRole = await GetOrLoadAsync(role, cancellationToken);
+    MongoRole<TKey, TRole> mongoRole = await GetOrLoadAsync(role, cancellationToken).ConfigureAwait(false);
 
     return mongoRole.Claims.Select(e => e.ToClaim()).ToList();
   }
@@ -272,7 +278,7 @@ public class RoleStore<TRole, TKey> :
     ArgumentNullException.ThrowIfNull(role);
     ArgumentNullException.ThrowIfNull(claim);
 
-    MongoRole<TKey, TRole> mongoRole = await GetOrLoadAsync(role, cancellationToken);
+    MongoRole<TKey, TRole> mongoRole = await GetOrLoadAsync(role, cancellationToken).ConfigureAwait(false);
 
     var identityRoleClaim = new IdentityRoleClaim<string>();
     identityRoleClaim.InitializeFromClaim(claim);
@@ -294,7 +300,7 @@ public class RoleStore<TRole, TKey> :
     ArgumentNullException.ThrowIfNull(role);
     ArgumentNullException.ThrowIfNull(claim);
 
-    MongoRole<TKey, TRole> mongoRole = await GetOrLoadAsync(role, cancellationToken);
+    MongoRole<TKey, TRole> mongoRole = await GetOrLoadAsync(role, cancellationToken).ConfigureAwait(false);
     mongoRole.Claims.RemoveAll(x => x.ClaimType == claim.Type && x.ClaimValue == claim.Value);
   }
 
@@ -307,9 +313,9 @@ public class RoleStore<TRole, TKey> :
   /// </summary>
   /// <param name="id">The id to convert.</param>
   /// <returns>An instance of <typeparamref name="TKey"/> representing the provided <paramref name="id"/>.</returns>
-  protected virtual TKey ConvertIdFromString(string id)
+  protected virtual TKey ConvertIdFromString(string? id)
   {
-    return (TKey)TypeDescriptor.GetConverter(typeof(TKey)).ConvertFromInvariantString(id)!;
+    return IdentityKeys.Parse<TKey>(id);
   }
 
   /// <summary>
@@ -323,39 +329,91 @@ public class RoleStore<TRole, TKey> :
   }
 
   /// <summary>
-  /// Returns a tracked <see cref="MongoRole{TKey, TUser}"/> instance for the specified role.
-  /// If the role is not yet tracked, it is loaded from the database and attached to the tracker.
+  /// Returns the tracked <see cref="MongoRole{TKey, TRole}"/> of the specified role, loading it from the database
+  /// if this store does not track it yet.
   /// </summary>
-  /// <param name="role">
-  /// The role instance that was previously loaded and should be treated as the original entity
-  /// for concurrency tracking purposes.
-  /// </param>
+  /// <remarks>
+  /// The document is tracked with its stored state. The given instance then replaces the stored role when it has the
+  /// same concurrency stamp, so every change made to it, even before the store saw it, is compared with the stored
+  /// state. A stale instance (another concurrency stamp) is not attached: updating or deleting it reports a
+  /// concurrency failure, as the stored role changed since that instance was loaded.
+  /// </remarks>
+  /// <param name="role">The role instance.</param>
   /// <param name="cancellationToken">A token to cancel the operation.</param>
-  /// <returns>A tracked <see cref="MongoRole{TKey, TUser}"/> corresponding to the specified role.</returns>
-  protected virtual async Task<MongoRole<TKey, TRole>> GetOrLoadAsync(
-    TRole role, CancellationToken cancellationToken)
+  /// <returns>The tracked document, or <c>null</c> if the role does not exist.</returns>
+  protected virtual async Task<MongoRole<TKey, TRole>?> FindOrLoadAsync(TRole role, CancellationToken cancellationToken)
+  {
+    MongoRole<TKey, TRole>? mongoRole = FindTracked(role.Id);
+
+    if (mongoRole == null)
+    {
+      mongoRole = await Collection.AsQueryable()
+        .FirstOrDefaultAsync(r => r.Id.Equals(role.Id), cancellationToken)
+        .ConfigureAwait(false);
+
+      if (mongoRole == null) return null;
+      mongoRole = Track(mongoRole);
+    }
+
+    if (!ReferenceEquals(mongoRole.Role, role) && mongoRole.Role.ConcurrencyStamp == role.ConcurrencyStamp)
+      mongoRole.Role = role;
+
+    return mongoRole;
+  }
+
+  /// <summary>
+  /// Returns the tracked <see cref="MongoRole{TKey, TRole}"/> of the specified role, loading it if needed.
+  /// </summary>
+  /// <param name="role">The role instance.</param>
+  /// <param name="cancellationToken">A token to cancel the operation.</param>
+  /// <returns>The tracked document.</returns>
+  /// <exception cref="InvalidOperationException">Thrown when the role does not exist.</exception>
+  protected virtual async Task<MongoRole<TKey, TRole>> GetOrLoadAsync(TRole role, CancellationToken cancellationToken)
+  {
+    return await FindOrLoadAsync(role, cancellationToken).ConfigureAwait(false)
+      ?? throw new InvalidOperationException($"Role '{ConvertIdToString(role.Id)}' does not exist.");
+  }
+
+  /// <summary>
+  /// Returns the document of the role if this store already tracks it (including roles added but not saved yet).
+  /// </summary>
+  /// <param name="id">The identifier of the role.</param>
+  /// <returns>The tracked document, or <c>null</c>.</returns>
+  private MongoRole<TKey, TRole>? FindTracked(TKey id)
   {
     try
     {
-      return Get(role.Id);
+      return Get(id);
     }
     catch (KeyNotFoundException)
     {
-      MongoRole<TKey, TRole> mongoRole = await Collection.AsQueryable()
-        .FirstAsync(u => u.Id.Equals(role.Id), cancellationToken: cancellationToken)
-        .ConfigureAwait(false);
-
-      // HACK:
-      // Replace the role instance loaded from MongoDB with the instance that was
-      // previously loaded and passed as an argument.
-      //
-      // This ensures that the tracker treats the previously loaded role as the
-      // original entity, so the concurrency stamp used during save operations
-      // corresponds to the original version rather than the freshly queried one.
-      mongoRole.Role = role;
-
-      return Track(mongoRole);
+      return null;
     }
+  }
+
+  /// <summary>
+  /// Saves the tracked changes, reporting a conflict with another writer as a concurrency failure.
+  /// </summary>
+  /// <param name="cancellationToken">A token to cancel the operation.</param>
+  /// <returns>The result of the operation.</returns>
+  private async Task<IdentityResult> SaveWithConcurrencyCheckAsync(CancellationToken cancellationToken)
+  {
+    BulkWriteResult<MongoRole<TKey, TRole>>? result;
+
+    try
+    {
+      result = await SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+    catch (MongoConcurrencyException)
+    {
+      // The document was changed or deleted since it was loaded: its concurrency stamp no longer matches
+      return IdentityResult.Failed(_errorDescriber.ConcurrencyFailure());
+    }
+
+    // Unacknowledged writes report no counts, so the result cannot be confirmed
+    return result is { IsAcknowledged: false }
+      ? IdentityResult.Failed(_errorDescriber.ConcurrencyFailure())
+      : IdentityResult.Success;
   }
 
   /// <summary>

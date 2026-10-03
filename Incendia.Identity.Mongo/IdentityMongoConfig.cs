@@ -32,7 +32,7 @@ public static class IdentityMongoConfig
       });
     }
 
-#if NET10_0
+#if NET10_0_OR_GREATER
     if (!BsonClassMap.IsClassMapRegistered(typeof(IdentityUserPasskey<string>)))
     {
       BsonClassMap.RegisterClassMap<IdentityUserPasskey<string>>(cm =>

@@ -33,7 +33,7 @@ internal static class IdentityModelBuilderExtensions
         e.Property(u => u.Claims).IsSet();
         e.Property(u => u.Logins).IsSet();
         e.Property(u => u.Tokens).IsSet();
-#if NET10_0
+#if NET10_0_OR_GREATER
         e.Property(u => u.Passkeys).IsTrackedSet();
 #endif
       });
@@ -41,9 +41,14 @@ internal static class IdentityModelBuilderExtensions
       // Actual user entity
       builder.Entity<TUser>(e => { e.Property(u => u.ConcurrencyStamp).IsConcurrencyToken(); });
 
-#if NET10_0
-      // Passkey support (if used)
-      builder.Entity<IdentityUserPasskey<string>>(e => { e.Property(k => k.Data).IsChild(); });
+#if NET10_0_OR_GREATER
+      // Passkeys are addressed by their credential id rather than by position or by whole value: they are saved
+      // without changing the concurrency stamp, so a sign-in updating the sign count must not shift or block a removal
+      builder.Entity<IdentityUserPasskey<string>>(e =>
+      {
+        e.Property(k => k.CredentialId).IsIdentifier();
+        e.Property(k => k.Data).IsChild();
+      });
 #endif
 
       return builder;

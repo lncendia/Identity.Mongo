@@ -1,11 +1,13 @@
 using System.Reflection;
 
+using Incendia.Identity.Mongo.Indexes;
 using Incendia.Identity.Mongo.Model;
 using Incendia.Identity.Mongo.Stores;
 
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 
 using MongoDB.Driver;
 
@@ -58,7 +60,7 @@ public static class IdentityMongoBuilderExtensions
       options.Database,
       $"{nameof(MongoIdentityOptions)}.{nameof(MongoIdentityOptions.Database)} must be set.");
 
-    RegisterStores(builder.Services, builder.UserType, builder.RoleType, options);
+    RegisterStores(builder.Services, builder.UserType, builder.RoleType, options, configureModel);
     return builder;
   }
 
@@ -78,16 +80,30 @@ public static class IdentityMongoBuilderExtensions
     MongoIdentityOptions options,
     Action<IdentityModelBuilder>? configureModel = null)
   {
-    var modelBuilder = new IdentityModelBuilder();
+    // A model builder registered by the application is used by the stores, so the Identity configuration is added
+    // to it rather than to a separate instance
+    IdentityModelBuilder modelBuilder = services
+      .LastOrDefault(d => d.ServiceType == typeof(IdentityModelBuilder))?
+      .ImplementationInstance as IdentityModelBuilder ?? new IdentityModelBuilder();
     services.TryAddSingleton(modelBuilder);
 
     Type keyType = GetKeyTypeOrThrow(userType);
+    Type? roleKeyType = roleType is null ? null : GetKeyTypeOrThrow(roleType, typeof(IdentityRole<>));
+    if (roleKeyType != null && keyType != roleKeyType)
+    {
+      throw new InvalidOperationException("User and Role must use the same primary key type.");
+    }
+
+    // Class maps must be registered before the collections resolve their serializers
+    IdentityMongoConfig.ConfigureMongoUser();
+    if (roleType is not null) IdentityMongoConfig.ConfigureMongoRole();
 
     Type mongoUserType = typeof(MongoUser<,>).MakeGenericType(keyType, userType);
     Type usersCollectionType = TryRegisterCollection(services, options.Database!, options.UsersCollection, mongoUserType);
     _configureUsersMethod.MakeGenericMethod(keyType, userType).Invoke(null, [modelBuilder]);
 
-    IdentityMongoConfig.ConfigureMongoUser();
+    if (options.CreateIndexes)
+      AddHostedService(services, typeof(UserIndexInitializer<,>).MakeGenericType(keyType, userType));
 
     if (roleType is null)
     {
@@ -96,20 +112,25 @@ public static class IdentityMongoBuilderExtensions
       return;
     }
 
-    Type roleKeyType = GetKeyTypeOrThrow(roleType, typeof(IdentityRole<>));
-    if (keyType != roleKeyType)
-    {
-      throw new InvalidOperationException("User and Role must use the same primary key type.");
-    }
-
     Type mongoRoleType = typeof(MongoRole<,>).MakeGenericType(keyType, roleType);
     Type rolesCollectionType = TryRegisterCollection(services, options.Database!, options.RolesCollection, mongoRoleType);
-
     _configureRolesMethod.MakeGenericMethod(keyType, roleType).Invoke(null, [modelBuilder]);
-    configureModel?.Invoke(modelBuilder);
-    IdentityMongoConfig.ConfigureMongoRole();
 
+    if (options.CreateIndexes)
+      AddHostedService(services, typeof(RoleIndexInitializer<,>).MakeGenericType(keyType, roleType));
+
+    configureModel?.Invoke(modelBuilder);
     RegisterUserAndRoleStores(services, userType, roleType, keyType, usersCollectionType, rolesCollectionType);
+  }
+
+  /// <summary>
+  /// Registers a hosted service once.
+  /// </summary>
+  /// <param name="services">The service collection.</param>
+  /// <param name="implementationType">The hosted service type.</param>
+  private static void AddHostedService(IServiceCollection services, Type implementationType)
+  {
+    services.TryAddEnumerable(ServiceDescriptor.Singleton(typeof(IHostedService), implementationType));
   }
 
   /// <summary>

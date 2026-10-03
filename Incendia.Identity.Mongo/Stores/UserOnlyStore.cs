@@ -1,7 +1,7 @@
-﻿using System.ComponentModel;
-using System.Security.Claims;
+﻿using System.Security.Claims;
 
 using Incendia.Identity.Mongo.Model;
+using Incendia.MongoTracker.Exceptions;
 using Incendia.MongoTracker.Tracker;
 
 using Microsoft.AspNetCore.Identity;
@@ -29,9 +29,8 @@ public class UserOnlyStore<TUser, TKey> :
   IUserLockoutStore<TUser>,
   IUserAuthenticatorKeyStore<TUser>,
   IUserAuthenticationTokenStore<TUser>,
-  IUserTwoFactorRecoveryCodeStore<TUser>,
-  IProtectedUserStore<TUser>
-#if NET10_0
+  IUserTwoFactorRecoveryCodeStore<TUser>
+#if NET10_0_OR_GREATER
   , IUserPasskeyStore<TUser>
 #endif
   where TKey : IEquatable<TKey>
@@ -65,10 +64,8 @@ public class UserOnlyStore<TUser, TKey> :
 
     ArgumentNullException.ThrowIfNull(user);
 
-    if (EqualityComparer<TKey>.Default.Equals(user.Id, default))
-    {
-      throw new InvalidOperationException("User ID must be set before creating the user.");
-    }
+    // Guid, ObjectId and string identifiers are generated like the database would; other types must be set
+    if (IdentityKeys.IsDefault(user.Id)) user.Id = IdentityKeys.Generate<TKey>();
 
     var mongoUser = new MongoUser<TKey, TUser>
     {
@@ -94,16 +91,16 @@ public class UserOnlyStore<TUser, TKey> :
 
     ArgumentNullException.ThrowIfNull(user);
 
-    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken);
-    Delete(mongoUser);
+    MongoUser<TKey, TUser>? mongoUser = await FindOrLoadAsync(user, cancellationToken).ConfigureAwait(false);
 
-    BulkWriteResult<MongoUser<TKey, TUser>>? result = await SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-    if (result != null && (!result.IsAcknowledged || result.DeletedCount == 0))
+    // A user that no longer exists, or a stale copy of it, cannot be deleted
+    if (mongoUser == null || !ReferenceEquals(mongoUser.User, user))
     {
       return IdentityResult.Failed(_errorDescriber.ConcurrencyFailure());
     }
 
-    return IdentityResult.Success;
+    Delete(mongoUser);
+    return await SaveWithConcurrencyCheckAsync(cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -159,15 +156,17 @@ public class UserOnlyStore<TUser, TKey> :
 
     ArgumentNullException.ThrowIfNull(user);
 
-    user.ConcurrencyStamp = Guid.NewGuid().ToString();
-    BulkWriteResult<MongoUser<TKey, TUser>>? result = await SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    // The user may come from elsewhere (e.g. the Users query) and not be tracked by this store yet
+    MongoUser<TKey, TUser>? mongoUser = await FindOrLoadAsync(user, cancellationToken).ConfigureAwait(false);
 
-    if (result != null && (!result.IsAcknowledged || result.ModifiedCount == 0))
+    // A user that no longer exists, or a stale copy of it, cannot be updated
+    if (mongoUser == null || !ReferenceEquals(mongoUser.User, user))
     {
       return IdentityResult.Failed(_errorDescriber.ConcurrencyFailure());
     }
 
-    return IdentityResult.Success;
+    user.ConcurrencyStamp = Guid.NewGuid().ToString();
+    return await SaveWithConcurrencyCheckAsync(cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -284,26 +283,21 @@ public class UserOnlyStore<TUser, TKey> :
 
     ArgumentNullException.ThrowIfNull(user);
 
-    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken);
+    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken).ConfigureAwait(false);
 
-    IdentityUserToken<string>? token = await FindTokenAsync(user, loginProvider, name, cancellationToken);
-    if (token == null)
+    // Tokens are tracked as a set of values, where an element changed in place is not detected,
+    // so a changed token is stored as a new element replacing the old one
+    var token = new IdentityUserToken<string>
     {
-      mongoUser.Tokens.Add(new IdentityUserToken<string>
-      {
-        UserId = user.Id.ToString()!,
-        LoginProvider = loginProvider,
-        Name = name,
-        Value = value
-      });
-    }
-    else
-    {
-      token.Value = value;
+      UserId = ConvertIdToString(user.Id),
+      LoginProvider = loginProvider,
+      Name = name,
+      Value = value
+    };
 
-      int idx = mongoUser.Tokens.FindIndex(x => x.LoginProvider == token.LoginProvider && x.Name == token.Name);
-      mongoUser.Tokens[idx] = token;
-    }
+    int index = mongoUser.Tokens.FindIndex(x => x.LoginProvider == loginProvider && x.Name == name);
+    if (index < 0) mongoUser.Tokens.Add(token);
+    else mongoUser.Tokens[index] = token;
   }
 
   /// <summary>
@@ -322,10 +316,10 @@ public class UserOnlyStore<TUser, TKey> :
 
     ArgumentNullException.ThrowIfNull(user);
 
-    IdentityUserToken<string>? entry = await FindTokenAsync(user, loginProvider, name, cancellationToken);
+    IdentityUserToken<string>? entry = await FindTokenAsync(user, loginProvider, name, cancellationToken).ConfigureAwait(false);
     if (entry == null) return;
 
-    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken);
+    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken).ConfigureAwait(false);
     mongoUser.Tokens.RemoveAll(x => x.LoginProvider == entry.LoginProvider && x.Name == entry.Name);
   }
 
@@ -345,7 +339,7 @@ public class UserOnlyStore<TUser, TKey> :
 
     ArgumentNullException.ThrowIfNull(user);
 
-    IdentityUserToken<string>? token = await FindTokenAsync(user, loginProvider, name, cancellationToken);
+    IdentityUserToken<string>? token = await FindTokenAsync(user, loginProvider, name, cancellationToken).ConfigureAwait(false);
     return token?.Value;
   }
 
@@ -393,7 +387,7 @@ public class UserOnlyStore<TUser, TKey> :
 
     ArgumentNullException.ThrowIfNull(user);
 
-    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken);
+    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken).ConfigureAwait(false);
     return mongoUser.Claims.Select(x => x.ToClaim()).ToList();
   }
 
@@ -412,7 +406,7 @@ public class UserOnlyStore<TUser, TKey> :
     ArgumentNullException.ThrowIfNull(user);
     ArgumentNullException.ThrowIfNull(claims);
 
-    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken);
+    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken).ConfigureAwait(false);
 
     foreach (Claim claim in claims)
     {
@@ -440,20 +434,18 @@ public class UserOnlyStore<TUser, TKey> :
     ArgumentNullException.ThrowIfNull(claim);
     ArgumentNullException.ThrowIfNull(newClaim);
 
-    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken);
+    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken).ConfigureAwait(false);
 
-    var matchedClaims = mongoUser.Claims
-      .Where(uc => uc.ClaimValue == claim.Value && uc.ClaimType == claim.Type)
-      .ToList();
-
-    for (int i = 0; i < mongoUser.Claims.Count; i++)
+    // Claims are tracked as a set of values, where an element changed in place is not detected,
+    // so each matching claim is replaced with a new element
+    for (var i = 0; i < mongoUser.Claims.Count; i++)
     {
-      if (!matchedClaims.Contains(mongoUser.Claims[i])) continue;
+      IdentityUserClaim<string> current = mongoUser.Claims[i];
+      if (current.ClaimType != claim.Type || current.ClaimValue != claim.Value) continue;
 
-      var identityUserClaim = new IdentityUserClaim<string>();
-      identityUserClaim.InitializeFromClaim(claim);
-
-      mongoUser.Claims[i] = identityUserClaim;
+      var replacement = new IdentityUserClaim<string>();
+      replacement.InitializeFromClaim(newClaim);
+      mongoUser.Claims[i] = replacement;
     }
   }
 
@@ -472,7 +464,7 @@ public class UserOnlyStore<TUser, TKey> :
     ArgumentNullException.ThrowIfNull(user);
     ArgumentNullException.ThrowIfNull(claims);
 
-    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken);
+    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken).ConfigureAwait(false);
 
     foreach (Claim claim in claims)
     {
@@ -785,7 +777,7 @@ public class UserOnlyStore<TUser, TKey> :
     ArgumentNullException.ThrowIfNull(user);
     ArgumentNullException.ThrowIfNull(login);
 
-    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken);
+    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken).ConfigureAwait(false);
 
     var iul = new IdentityUserLogin<string>
     {
@@ -814,7 +806,7 @@ public class UserOnlyStore<TUser, TKey> :
 
     ArgumentNullException.ThrowIfNull(user);
 
-    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken);
+    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken).ConfigureAwait(false);
     mongoUser.Logins.RemoveAll(x => x.LoginProvider == loginProvider && x.ProviderKey == providerKey);
   }
 
@@ -856,7 +848,7 @@ public class UserOnlyStore<TUser, TKey> :
 
     ArgumentNullException.ThrowIfNull(user);
 
-    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken);
+    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken).ConfigureAwait(false);
     return mongoUser.Logins
       .Select(x => new UserLoginInfo(x.LoginProvider, x.ProviderKey, x.ProviderDisplayName))
       .ToList();
@@ -1144,7 +1136,7 @@ public class UserOnlyStore<TUser, TKey> :
 
   #endregion
 
-#if NET10_0
+#if NET10_0_OR_GREATER
 
   #region IUserPasskeyStore
 
@@ -1152,6 +1144,11 @@ public class UserOnlyStore<TUser, TKey> :
   /// Adds a new passkey for the specified user or updates an existing one
   /// identified by the same credential id.
   /// </summary>
+  /// <remarks>
+  /// Like claims and logins, the change is saved by <see cref="UpdateAsync"/>, which <see cref="UserManager{TUser}"/>
+  /// calls right after this method: the passkey is written together with the new concurrency stamp in a single update,
+  /// and a conflicting change of the user is reported as a concurrency failure.
+  /// </remarks>
   /// <param name="user">The user to add or update the passkey for.</param>
   /// <param name="passkey">The passkey information.</param>
   /// <param name="cancellationToken">A token to cancel the operation.</param>
@@ -1164,7 +1161,7 @@ public class UserOnlyStore<TUser, TKey> :
     ArgumentNullException.ThrowIfNull(user);
     ArgumentNullException.ThrowIfNull(passkey);
 
-    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken);
+    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken).ConfigureAwait(false);
 
     int index = mongoUser.Passkeys
       .FindIndex(p => p.CredentialId.SequenceEqual(passkey.CredentialId));
@@ -1178,8 +1175,6 @@ public class UserOnlyStore<TUser, TKey> :
       IdentityUserPasskey<string> userPasskey = CreateUserPasskey(user, passkey);
       mongoUser.Passkeys.Add(userPasskey);
     }
-
-    await SaveChangesAsync(cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -1195,7 +1190,7 @@ public class UserOnlyStore<TUser, TKey> :
 
     ArgumentNullException.ThrowIfNull(user);
 
-    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken);
+    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken).ConfigureAwait(false);
     return mongoUser.Passkeys.Select(p => p.ToUserPasskeyInfo()).ToList();
   }
 
@@ -1239,7 +1234,7 @@ public class UserOnlyStore<TUser, TKey> :
     ArgumentNullException.ThrowIfNull(user);
     ArgumentNullException.ThrowIfNull(credentialId);
 
-    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken);
+    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken).ConfigureAwait(false);
 
     IdentityUserPasskey<string>? passkey = mongoUser.Passkeys
       .FirstOrDefault(p => p.CredentialId.SequenceEqual(credentialId));
@@ -1250,6 +1245,10 @@ public class UserOnlyStore<TUser, TKey> :
   /// <summary>
   /// Removes the specified passkey from the given user.
   /// </summary>
+  /// <remarks>
+  /// Like claims and logins, the change is saved by <see cref="UpdateAsync"/>, which <see cref="UserManager{TUser}"/>
+  /// calls right after this method.
+  /// </remarks>
   /// <param name="user">The user to remove the passkey from.</param>
   /// <param name="credentialId">The credential id of the passkey to remove.</param>
   /// <param name="cancellationToken">A token to cancel the operation.</param>
@@ -1262,12 +1261,9 @@ public class UserOnlyStore<TUser, TKey> :
     ArgumentNullException.ThrowIfNull(user);
     ArgumentNullException.ThrowIfNull(credentialId);
 
-    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken);
+    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken).ConfigureAwait(false);
 
-    int count = mongoUser.Passkeys.RemoveAll(p => p.CredentialId.SequenceEqual(credentialId));
-
-    if (count != 0)
-      await SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    mongoUser.Passkeys.RemoveAll(p => p.CredentialId.SequenceEqual(credentialId));
   }
 
   #endregion
@@ -1281,9 +1277,9 @@ public class UserOnlyStore<TUser, TKey> :
   /// </summary>
   /// <param name="id">The id to convert.</param>
   /// <returns>An instance of <typeparamref name="TKey"/> representing the provided <paramref name="id"/>.</returns>
-  protected virtual TKey ConvertIdFromString(string id)
+  protected virtual TKey ConvertIdFromString(string? id)
   {
-    return (TKey)TypeDescriptor.GetConverter(typeof(TKey)).ConvertFromInvariantString(id)!;
+    return IdentityKeys.Parse<TKey>(id);
   }
 
   /// <summary>
@@ -1297,39 +1293,91 @@ public class UserOnlyStore<TUser, TKey> :
   }
 
   /// <summary>
-  /// Returns a tracked <see cref="MongoUser{TKey, TUser}"/> instance for the specified user.
-  /// If the user is not yet tracked, it is loaded from the database and attached to the tracker.
+  /// Returns the tracked <see cref="MongoUser{TKey, TUser}"/> of the specified user, loading it from the database
+  /// if this store does not track it yet.
   /// </summary>
-  /// <param name="user">
-  /// The user instance that was previously loaded and should be treated as the original entity
-  /// for concurrency tracking purposes.
-  /// </param>
+  /// <remarks>
+  /// The document is tracked with its stored state. The given instance then replaces the stored user when it has the
+  /// same concurrency stamp, so every change made to it, even before the store saw it, is compared with the stored
+  /// state. A stale instance (another concurrency stamp) is not attached: updating or deleting it reports a
+  /// concurrency failure, as the stored user changed since that instance was loaded.
+  /// </remarks>
+  /// <param name="user">The user instance.</param>
   /// <param name="cancellationToken">A token to cancel the operation.</param>
-  /// <returns>A tracked <see cref="MongoUser{TKey, TUser}"/> corresponding to the specified user.</returns>
-  protected virtual async Task<MongoUser<TKey, TUser>> GetOrLoadAsync(
-    TUser user, CancellationToken cancellationToken)
+  /// <returns>The tracked document, or <c>null</c> if the user does not exist.</returns>
+  protected virtual async Task<MongoUser<TKey, TUser>?> FindOrLoadAsync(TUser user, CancellationToken cancellationToken)
+  {
+    MongoUser<TKey, TUser>? mongoUser = FindTracked(user.Id);
+
+    if (mongoUser == null)
+    {
+      mongoUser = await UserCollection.AsQueryable()
+        .FirstOrDefaultAsync(u => u.Id.Equals(user.Id), cancellationToken)
+        .ConfigureAwait(false);
+
+      if (mongoUser == null) return null;
+      mongoUser = Track(mongoUser);
+    }
+
+    if (!ReferenceEquals(mongoUser.User, user) && mongoUser.User.ConcurrencyStamp == user.ConcurrencyStamp)
+      mongoUser.User = user;
+
+    return mongoUser;
+  }
+
+  /// <summary>
+  /// Returns the tracked <see cref="MongoUser{TKey, TUser}"/> of the specified user, loading it if needed.
+  /// </summary>
+  /// <param name="user">The user instance.</param>
+  /// <param name="cancellationToken">A token to cancel the operation.</param>
+  /// <returns>The tracked document.</returns>
+  /// <exception cref="InvalidOperationException">Thrown when the user does not exist.</exception>
+  protected virtual async Task<MongoUser<TKey, TUser>> GetOrLoadAsync(TUser user, CancellationToken cancellationToken)
+  {
+    return await FindOrLoadAsync(user, cancellationToken).ConfigureAwait(false)
+      ?? throw new InvalidOperationException($"User '{ConvertIdToString(user.Id)}' does not exist.");
+  }
+
+  /// <summary>
+  /// Returns the document of the user if this store already tracks it (including users added but not saved yet).
+  /// </summary>
+  /// <param name="id">The identifier of the user.</param>
+  /// <returns>The tracked document, or <c>null</c>.</returns>
+  private MongoUser<TKey, TUser>? FindTracked(TKey id)
   {
     try
     {
-      return Get(user.Id);
+      return Get(id);
     }
     catch (KeyNotFoundException)
     {
-      MongoUser<TKey, TUser> mongoUser = await UserCollection.AsQueryable()
-        .FirstAsync(u => u.Id.Equals(user.Id), cancellationToken: cancellationToken)
-        .ConfigureAwait(false);
-
-      // HACK:
-      // Replace the user instance loaded from MongoDB with the instance that was
-      // previously loaded and passed as an argument.
-      //
-      // This ensures that the tracker treats the previously loaded user as the
-      // original entity, so the concurrency stamp used during save operations
-      // corresponds to the original version rather than the freshly queried one.
-      mongoUser.User = user;
-
-      return Track(mongoUser);
+      return null;
     }
+  }
+
+  /// <summary>
+  /// Saves the tracked changes, reporting a conflict with another writer as a concurrency failure.
+  /// </summary>
+  /// <param name="cancellationToken">A token to cancel the operation.</param>
+  /// <returns>The result of the operation.</returns>
+  private async Task<IdentityResult> SaveWithConcurrencyCheckAsync(CancellationToken cancellationToken)
+  {
+    BulkWriteResult<MongoUser<TKey, TUser>>? result;
+
+    try
+    {
+      result = await SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+    catch (MongoConcurrencyException)
+    {
+      // The document was changed or deleted since it was loaded: its concurrency stamp no longer matches
+      return IdentityResult.Failed(_errorDescriber.ConcurrencyFailure());
+    }
+
+    // Unacknowledged writes report no counts, so the result cannot be confirmed
+    return result is { IsAcknowledged: false }
+      ? IdentityResult.Failed(_errorDescriber.ConcurrencyFailure())
+      : IdentityResult.Success;
   }
 
   /// <summary>
@@ -1354,11 +1402,11 @@ public class UserOnlyStore<TUser, TKey> :
   private async Task<IdentityUserToken<string>?> FindTokenAsync(TUser user, string loginProvider, string name,
     CancellationToken cancellationToken)
   {
-    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken);
+    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken).ConfigureAwait(false);
     return mongoUser.Tokens.FirstOrDefault(x => x.LoginProvider == loginProvider && x.Name == name);
   }
 
-#if NET10_0
+#if NET10_0_OR_GREATER
   /// <summary>
   /// Called to create a new instance of a <see cref="IdentityUserPasskey{TKey}"/>.
   /// </summary>

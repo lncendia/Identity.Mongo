@@ -50,7 +50,7 @@ public class UserStore<TUser, TRole, TKey> :
         "Role {0} does not exist.", normalizedRoleName));
     }
 
-    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken);
+    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken).ConfigureAwait(false);
     mongoUser.Roles.Add(ConvertIdToString(roleEntity.Id));
   }
 
@@ -73,7 +73,7 @@ public class UserStore<TUser, TRole, TKey> :
     TRole? roleEntity = await FindRoleAsync(normalizedRoleName, cancellationToken).ConfigureAwait(false);
     if (roleEntity != null)
     {
-      MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken);
+      MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken).ConfigureAwait(false);
       mongoUser.Roles.Remove(ConvertIdToString(roleEntity.Id));
     }
   }
@@ -118,7 +118,7 @@ public class UserStore<TUser, TRole, TKey> :
 
     ArgumentNullException.ThrowIfNull(user);
 
-    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken);
+    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken).ConfigureAwait(false);
 
     IEnumerable<TKey> userRoles = mongoUser.Roles.Select(ConvertIdFromString);
 
@@ -146,7 +146,7 @@ public class UserStore<TUser, TRole, TKey> :
 
     ArgumentNullException.ThrowIfNull(user);
 
-    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken);
+    MongoUser<TKey, TUser> mongoUser = await GetOrLoadAsync(user, cancellationToken).ConfigureAwait(false);
     TRole? role = await FindRoleAsync(normalizedRoleName, cancellationToken).ConfigureAwait(false);
 
     return role != null && mongoUser.Roles.Contains(ConvertIdToString(role.Id));
